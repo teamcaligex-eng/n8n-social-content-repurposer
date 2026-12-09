@@ -1,0 +1,302 @@
+{
+  "id": "n04-social-content-repurposer",
+  "name": "N04 - Social Content Repurposer",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "repurpose",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "b1000004-0000-4000-8000-000000000001",
+      "name": "Webhook: Source Content",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1120,
+        0
+      ],
+      "webhookId": "n04-repurpose",
+      "notes": "POST JSON from a blog publish, video script or transcript. Expected fields: title, content, publish_at (ISO string, optional), hashtags (array, optional)."
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body ?? $input.first().json;\nconst clean = (v) => String(v ?? '').replace(/\\s+/g, ' ').trim();\nconst raw = String(body.content ?? body.transcript ?? body.text ?? '').trim();\nif (!raw) throw new Error('Missing required field: content (or transcript)');\nconst title = clean(body.title) || clean(raw).split(/(?<=[.!?])\\s/)[0].slice(0, 120);\nconst sentences = String(raw).replace(/\\s+/g, ' ').split(/(?<=[.!?])\\s+/).map(s => s.trim()).filter(Boolean);\nconst hashtags = Array.isArray(body.hashtags) ? body.hashtags.map(h => clean(h).replace(/^#/, '')).filter(Boolean).slice(0, 5) : [];\nconst publishAt = clean(body.publish_at);\nconst parsed = publishAt ? new Date(publishAt) : null;\nconst valid = parsed && !Number.isNaN(parsed.getTime());\nconst delayMinutes = valid ? Math.max(1, Math.round((parsed.getTime() - Date.now()) / 60000)) : 1;\nreturn [{ json: {\n  title,\n  content: raw,\n  sentences,\n  hashtags,\n  source_type: clean(body.source_type) || (body.transcript ? 'transcript' : 'article'),\n  publish_at: valid ? parsed.toISOString() : new Date(Date.now() + 60000).toISOString(),\n  delay_minutes: delayMinutes,\n  scheduled: valid,\n} }];"
+      },
+      "id": "b1000004-0000-4000-8000-000000000002",
+      "name": "Parse Source Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -900,
+        0
+      ],
+      "notes": "Normalises the source post or transcript, splits it into sentences and computes how long to wait before publishing."
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst sentences = d.sentences.length ? d.sentences : [d.title];\nconst clip = (t, max) => {\n  let out = t;\n  if (out.length <= max) return out;\n  const cut = out.slice(0, max - 1);\n  const lastSpace = cut.lastIndexOf(' ');\n  return (lastSpace > max * 0.6 ? cut.slice(0, lastSpace) : cut).trim() + '\\u2026';\n};\nconst tagLine = d.hashtags.length ? ' ' + d.hashtags.map(h => '#' + h.replace(/\\s+/g, '')).join(' ') : '';\nconst hook = clip(sentences[0], 240);\nconst bodySentences = sentences.slice(1);\nconst pieces = [];\nlet current = '';\nfor (const s of bodySentences) {\n  const candidate = current ? current + ' ' + s : s;\n  if (candidate.length + tagLine.length > 270 && current) {\n    pieces.push(current);\n    current = s;\n  } else {\n    current = candidate;\n  }\n}\nif (current) pieces.push(current);\nconst xPieces = [clip(hook + tagLine, 280)];\nfor (const p of pieces.slice(0, 4)) xPieces.push(clip(p + tagLine, 280));\nconst bullets = sentences.filter(s => s.length > 25).slice(0, 5).map(s => '- ' + clip(s, 140));\nconst linkedinText = [clip(d.title, 220), '', hook, '', ...(bullets.length ? bullets : sentences.slice(0, 3).map(s => '- ' + clip(s, 140))), '', clip('Read the full version on our site.', 140), tagLine.trim()].filter(x => x !== '').join('\\n');\nreturn [{ json: {\n  ...d,\n  x_pieces: xPieces,\n  x_first_post: xPieces[0],\n  x_thread_length: xPieces.length,\n  linkedin_text: linkedinText,\n  linkedin_length: linkedinText.length,\n  hook,\n  hashtags: d.hashtags,\n} }];"
+      },
+      "id": "b1000004-0000-4000-8000-000000000003",
+      "name": "Repurpose Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        0
+      ],
+      "notes": "Rewrites one source post into an X thread and a LinkedIn post using deterministic rules. Replace this node with an AI step if you want model-written copy."
+    },
+    {
+      "parameters": {
+        "values": {
+          "fixedCollection": true,
+          "values": [
+            {
+              "name": "source_title",
+              "value": "={{ $json.title }}"
+            },
+            {
+              "name": "source_type",
+              "value": "={{ $json.source_type }}"
+            },
+            {
+              "name": "publish_at",
+              "value": "={{ $json.publish_at }}"
+            },
+            {
+              "name": "delay_minutes",
+              "value": "={{ $json.delay_minutes }}"
+            },
+            {
+              "name": "x_first_post",
+              "value": "={{ $json.x_first_post }}"
+            },
+            {
+              "name": "x_remaining_pieces",
+              "value": "={{ JSON.stringify($json.x_pieces.slice(1)) }}"
+            },
+            {
+              "name": "linkedin_text",
+              "value": "={{ $json.linkedin_text }}"
+            },
+            {
+              "name": "x_thread_length",
+              "value": "={{ $json.x_thread_length }}"
+            }
+          ]
+        },
+        "duplicateItem": "allow",
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "b1000004-0000-4000-8000-000000000004",
+      "name": "Map Platform Payloads",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [
+        -460,
+        0
+      ],
+      "notes": "Fixes the payload fields each platform node reads: X post text, remaining thread pieces and the LinkedIn post text."
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ $json.delay_minutes }}",
+        "unit": "minutes"
+      },
+      "id": "b1000004-0000-4000-8000-000000000005",
+      "name": "Wait Until Publish Time",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -240,
+        0
+      ],
+      "notes": "Holds the run until the scheduled publish time. The wait node needs the workflow to be active and saved, because it resumes on a timer."
+    },
+    {
+      "parameters": {
+        "resource": "tweet",
+        "operation": "create",
+        "text": "={{ $json.x_first_post }}",
+        "additionalFields": {}
+      },
+      "id": "b1000004-0000-4000-8000-000000000006",
+      "name": "Post to X",
+      "type": "n8n-nodes-base.twitter",
+      "typeVersion": 2,
+      "position": [
+        -20,
+        -140
+      ],
+      "credentials": {
+        "twitterOAuth2Api": {
+          "id": "REPLACE_TWITTER_OAUTH2_CREDENTIAL_ID",
+          "name": "X OAuth2"
+        }
+      },
+      "notes": "Publishes the first post of the X thread. The n8n X node is still published under the internal name 'twitter' (n8n-nodes-base.twitter)."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.twitter.com/2/tweets",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (() => { const pieces = JSON.parse($(\"Map Platform Payloads\").item.json.x_remaining_pieces || \"[]\"); const parentId = $(\"Post to X\").item.json.data.id; return JSON.stringify({ text: pieces[0] ?? '', reply: { in_reply_to_tweet_id: parentId } }); })() }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "b1000004-0000-4000-8000-000000000007",
+      "name": "Post X Thread Replies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        200,
+        -140
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_TWITTER_HEADER_AUTH_CREDENTIAL_ID",
+          "name": "X API Bearer Token"
+        }
+      },
+      "notes": "Posts the remaining thread pieces as replies to the first tweet. One item per piece; the parent tweet id comes from the X node output."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.linkedin.com/v2/ugcPosts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Restli-Protocol-Version",
+              "value": "2.0.0"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ author: $env.LINKEDIN_AUTHOR_URN, lifecycleState: 'PUBLISHED', specificContent: { 'com.linkedin.ugc.ShareContent': { shareCommentary: { text: $json.linkedin_text }, shareMediaCategory: 'NONE' } }, visibility: { 'com.linkedin.ugc.MemberNetworkVisibility': 'PUBLIC' } }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "b1000004-0000-4000-8000-000000000008",
+      "name": "Post to LinkedIn",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -20,
+        140
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_LINKEDIN_HEADER_AUTH_CREDENTIAL_ID",
+          "name": "LinkedIn Access Token"
+        }
+      },
+      "notes": "Publishes the LinkedIn post through the UGC API. There is no verified native LinkedIn node, so this uses httpRequest with explicit header auth. Set LINKEDIN_AUTHOR_URN to urn:li:organization:<id> or urn:li:person:<id>."
+    }
+  ],
+  "connections": {
+    "Webhook: Source Content": {
+      "main": [
+        [
+          {
+            "node": "Parse Source Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Source Content": {
+      "main": [
+        [
+          {
+            "node": "Repurpose Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Repurpose Content": {
+      "main": [
+        [
+          {
+            "node": "Map Platform Payloads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Platform Payloads": {
+      "main": [
+        [
+          {
+            "node": "Wait Until Publish Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Until Publish Time": {
+      "main": [
+        [
+          {
+            "node": "Post to X",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post to LinkedIn",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to X": {
+      "main": [
+        [
+          {
+            "node": "Post X Thread Replies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
